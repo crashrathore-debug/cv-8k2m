@@ -1,0 +1,441 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Comic Page → Vertical</title>
+<meta name="claude:search" content="A tool that turns a landscape comic page into a tall vertical page. Drop in one or more comic images and it detects each panel automatically, then reflows them into rows that fit a narrower, taller canvas without stretching or squishing any art. Also called a panel reflow tool, comic page converter, or landscape-to-portrait comic layout tool. Works entirely in the browser; nothing is uploaded anywhere.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#9a3b2e">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="ComicVert">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" type="image/png" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<style>
+:root{
+  --bg:#f4f1ea; --card:#ffffff; --text:#20201d; --muted:#6b675f;
+  --accent:#9a3b2e; --accent-text:#ffffff; --border:#ddd7c9; --err:#b3261e;
+  color-scheme: light;
+  box-sizing:border-box;
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme="light"]){
+    --bg:#1c1a16; --card:#27241f; --text:#ece7da; --muted:#a39d8c;
+    --accent:#d97b5f; --accent-text:#1c1a16; --border:#3a362c; --err:#ff6b60;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"]{
+  --bg:#1c1a16; --card:#27241f; --text:#ece7da; --muted:#a39d8c;
+  --accent:#d97b5f; --accent-text:#1c1a16; --border:#3a362c; --err:#ff6b60;
+  color-scheme: dark;
+}
+*{box-sizing:border-box;}
+body{margin:0;background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;}
+.wrap{max-width:640px;margin:0 auto;padding:24px 16px 60px;}
+h1{font-size:1.4rem;margin:0 0 4px;}
+p.sub{color:var(--muted);margin:0 0 20px;font-size:0.92rem;line-height:1.4;}
+.dropzone{border:2px dashed var(--border);border-radius:14px;padding:28px 16px;text-align:center;background:var(--card);cursor:pointer;}
+.dropzone.drag{border-color:var(--accent);}
+.dropzone p{margin:0;color:var(--muted);font-size:0.9rem;}
+input[type=file]{display:none;}
+.btn{display:inline-block;background:var(--accent);color:var(--accent-text);border:none;border-radius:8px;padding:10px 18px;font-size:0.95rem;font-weight:600;cursor:pointer;text-decoration:none;margin-top:10px;}
+.btn:disabled{opacity:0.5;cursor:default;}
+.btn.secondary{background:transparent;color:var(--accent);border:1.5px solid var(--accent);}
+details{margin-top:16px;background:var(--card);border:1px solid var(--border);border-radius:10px;padding:10px 14px;}
+summary{cursor:pointer;font-size:0.9rem;color:var(--muted);}
+.row{display:flex;justify-content:space-between;align-items:center;gap:10px;margin:10px 0;font-size:0.88rem;}
+.row input{width:90px;padding:4px 6px;border-radius:6px;border:1px solid var(--border);background:var(--bg);color:var(--text);}
+.results{margin-top:20px;display:flex;flex-direction:column;gap:14px;}
+.card{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:12px;}
+.card-name{font-size:0.85rem;color:var(--muted);word-break:break-all;margin-bottom:4px;}
+.card-status{font-size:0.85rem;}
+.card-status.err{color:var(--err);}
+.thumb{width:100%;height:auto;border-radius:8px;display:block;margin:6px 0;background:var(--bg);}
+.topbtns{display:flex;gap:10px;flex-wrap:wrap;align-items:center;}
+footer{color:var(--muted);font-size:0.78rem;margin-top:24px;text-align:center;}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Comic Page → Vertical</h1>
+  <p class="sub">Drop in one or more landscape comic pages. Each panel is detected automatically and reflowed into a taller, narrower page — grouped into rows like a real comic page, not stretched or squished. Everything runs on your device; nothing leaves your browser.</p>
+
+  <div class="dropzone" id="dropzone">
+    <p id="dzText">Tap to choose images, or drop them here</p>
+    <input type="file" id="fileInput" multiple>
+  </div>
+
+  <div class="topbtns">
+    <button class="btn" id="processBtn">Convert</button>
+    <button class="btn secondary" id="zipBtn" style="display:none;">Download all (.zip)</button>
+  </div>
+
+  <div class="results" id="results"></div>
+  <footer>Works best when panels have a visible border and a plain light gutter between them.<br><span style="opacity:.45;font-size:11px">build 4</span></footer>
+</div>
+
+<script>
+const fileInput = document.getElementById('fileInput');
+const dropzone = document.getElementById('dropzone');
+const dzText = document.getElementById('dzText');
+const processBtn = document.getElementById('processBtn');
+const zipBtn = document.getElementById('zipBtn');
+const resultsEl = document.getElementById('results');
+let processedFiles = [];
+
+dropzone.addEventListener('click', () => fileInput.click());
+['dragover','dragleave','drop'].forEach(ev => dropzone.addEventListener(ev, e => {
+  e.preventDefault();
+  dropzone.classList.toggle('drag', ev==='dragover');
+}));
+dropzone.addEventListener('drop', e => { fileInput.files = e.dataTransfer.files; updateDzText(); });
+fileInput.addEventListener('change', updateDzText);
+function updateDzText(){ dzText.textContent = fileInput.files.length ? fileInput.files.length + ' file(s) selected' : 'Tap to choose images, or drop them here'; }
+
+function loadImage(file){
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error('Could not read image'));
+    img.src = URL.createObjectURL(file);
+  });
+}
+function canvasToBlob(canvas, type, quality){ return new Promise(res => canvas.toBlob(res, type, quality)); }
+function escapeHtml(s){ return s.replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+function nameFor(orig){ return orig.replace(/\.[^.]+$/, '') + '_vertical.jpg'; }
+
+// <pure>
+function toGray(data, n){
+  const g = new Uint8Array(n);
+  for (let i=0;i<n;i++) g[i] = (data[4*i]*77 + data[4*i+1]*150 + data[4*i+2]*29) >> 8;
+  return g;
+}
+// The page background = the most common brightness along the image edge (white, cream, black...).
+function findBg(g, w, h){
+  const hist = new Uint32Array(32);
+  for (let i=0;i<w;i++){ hist[g[i]>>3]++; hist[g[(h-1)*w+i]>>3]++; }
+  for (let j=0;j<h;j++){ hist[g[j*w]>>3]++; hist[g[j*w+w-1]>>3]++; }
+  let best = 0;
+  for (let k=1;k<32;k++) if (hist[k] > hist[best]) best = k;
+  return best*8 + 4;
+}
+function dilate1(m, w, h){
+  const a = new Uint8Array(w*h), b = new Uint8Array(w*h);
+  for (let y=0;y<h;y++) for (let x=0;x<w;x++){ const i=y*w+x; a[i] = (m[i] || (x>0&&m[i-1]) || (x<w-1&&m[i+1])) ? 1 : 0; }
+  for (let y=0;y<h;y++) for (let x=0;x<w;x++){ const i=y*w+x; b[i] = (a[i] || (y>0&&a[i-w]) || (y<h-1&&a[i+w])) ? 1 : 0; }
+  return b;
+}
+// Method 1: every separate shape on the page = one panel. Also returns which pixels belong to which shape.
+function detectPanels(g, w, h, bg){
+  const n = w*h, mask = new Uint8Array(n);
+  for (let i=0;i<n;i++) mask[i] = Math.abs(g[i]-bg) > 30 ? 1 : 0;
+  const cur = dilate1(mask, w, h);
+  const labels = new Int32Array(n), stack = new Int32Array(n), boxes = [];
+  let next = 1;
+  for (let y=0;y<h;y++) for (let x=0;x<w;x++){
+    const idx = y*w+x;
+    if (!cur[idx] || labels[idx]) continue;
+    const id = next++;
+    let sp=0; stack[sp++]=idx; labels[idx]=id;
+    let x0=x, x1=x, y0=y, y1=y;
+    while (sp>0){
+      const c = stack[--sp], cy = (c/w)|0, cx = c - cy*w;
+      if (cx<x0) x0=cx; if (cx>x1) x1=cx; if (cy<y0) y0=cy; if (cy>y1) y1=cy;
+      if (cx>0   && cur[c-1] && !labels[c-1]){ labels[c-1]=id; stack[sp++]=c-1; }
+      if (cx<w-1 && cur[c+1] && !labels[c+1]){ labels[c+1]=id; stack[sp++]=c+1; }
+      if (cy>0   && cur[c-w] && !labels[c-w]){ labels[c-w]=id; stack[sp++]=c-w; }
+      if (cy<h-1 && cur[c+w] && !labels[c+w]){ labels[c+w]=id; stack[sp++]=c+w; }
+    }
+    const bw = x1-x0+1, bh = y1-y0+1;
+    if (bw > w*0.04 && bh > h*0.04) boxes.push({x:x0, y:y0, w:bw, h:bh, id});
+  }
+  return {boxes, labels};
+}
+// Reading order: top row first, left to right inside a row.
+function orderBoxes(boxes){
+  const sorted = boxes.slice().sort((a,b)=>a.y-b.y), rows = [];
+  for (const b of sorted){
+    const r = rows.find(r => Math.min(r.bottom, b.y+b.h) - Math.max(r.top, b.y) > 0.5*Math.min(r.bottom-r.top, b.h));
+    if (r){ r.items.push(b); r.top = Math.min(r.top, b.y); r.bottom = Math.max(r.bottom, b.y+b.h); }
+    else rows.push({top:b.y, bottom:b.y+b.h, items:[b]});
+  }
+  rows.sort((a,b)=>a.top-b.top);
+  return rows.flatMap(r => r.items.sort((a,b)=>a.x-b.x));
+}
+// Method 2 (backup): cut the page along clean background gutters, row by row, column by column.
+function cutPanels(g, w, h, bg){
+  const n = w*h, isBg = new Uint8Array(n);
+  for (let i=0;i<n;i++) isBg[i] = Math.abs(g[i]-bg) <= 30 ? 1 : 0;
+  const minGap = Math.max(3, Math.round(Math.min(w,h)*0.006));
+  function spans(horiz, x0, y0, x1, y1, edges){
+    const len = horiz ? y1-y0 : x1-x0, m = horiz ? x1-x0 : y1-y0, ct = new Uint8Array(len);
+    for (let a=0;a<len;a++){
+      let k=0;
+      for (let q=0;q<m;q++) k += isBg[horiz ? (y0+a)*w+x0+q : (y0+q)*w+x0+a];
+      const first = isBg[horiz ? (y0+a)*w+x0 : y0*w+x0+a], last = isBg[horiz ? (y0+a)*w+x1-1 : (y1-1)*w+x0+a];
+      ct[a] = (k < m*0.97 || (edges && !(first && last))) ? 1 : 0;
+    }
+    const res=[]; let a=0;
+    while (a<len){
+      if (!ct[a]){ a++; continue; }
+      let s0=a, e=a;
+      while (a<len){
+        if (ct[a]){ e=a; a++; }
+        else { let k=a; while (k<len && !ct[k]) k++; if (k>=len || k-a>=minGap) break; a=k; }
+      }
+      res.push([s0, e+1]);
+    }
+    return res;
+  }
+  const boxes = [];
+  function cut(x0, y0, x1, y1, depth){
+    if (x1-x0<2 || y1-y0<2) return;
+    for (let pass=0; pass<3; pass++){
+      const rs = spans(true, x0,y0,x1,y1, depth>0);
+      if (!rs.length) return;
+      if (rs.length>1 && depth<12){ rs.forEach(r => cut(x0, y0+r[0], x1, y0+r[1], depth+1)); return; }
+      const ny0 = y0+rs[0][0], ny1 = y0+rs[0][1];
+      const cs = spans(false, x0,ny0,x1,ny1, depth>0);
+      if (!cs.length) return;
+      if (cs.length>1 && depth<12){ cs.forEach(c => cut(x0+c[0], ny0, x0+c[1], ny1, depth+1)); return; }
+      const nx0 = x0+cs[0][0], nx1 = x0+cs[0][1];
+      if (nx0===x0 && nx1===x1 && ny0===y0 && ny1===y1) break;
+      x0=nx0; x1=nx1; y0=ny0; y1=ny1;
+    }
+    if (x1-x0 > w*0.04 && y1-y0 > h*0.04) boxes.push({x:x0, y:y0, w:x1-x0, h:y1-y0});
+  }
+  cut(0,0,w,h,0);
+  return boxes; // already in reading order
+}
+function pickPanels(g, w, h){
+  const bg = findBg(g, w, h);
+  const blob = detectPanels(g, w, h, bg), cut = cutPanels(g, w, h, bg);
+  if (cut.length > blob.boxes.length) return {boxes: cut, labels: null};   // blob method merged some panels
+  return {boxes: blob.boxes.length ? orderBoxes(blob.boxes) : [], labels: blob.labels};
+}
+// For slanted panels the box also contains slivers of the neighbours. This says which pixels of the
+// box really belong to the panel (holes filled). Returns null for plain rectangles.
+function shapeMask(labels, W, b){
+  const bw = b.w, bh = b.h, m = new Uint8Array(bw*bh);
+  for (let y=0;y<bh;y++) for (let x=0;x<bw;x++) m[y*bw+x] = labels[(b.y+y)*W + b.x+x] === b.id ? 1 : 0;
+  const d = dilate1(m, bw, bh), out = new Uint8Array(bw*bh), st = [];
+  const push = (x,y) => { const i = y*bw+x; if (!d[i] && !out[i]){ out[i]=1; st.push(i); } };
+  for (let x=0;x<bw;x++){ push(x,0); push(x,bh-1); }
+  for (let y=0;y<bh;y++){ push(0,y); push(bw-1,y); }
+  while (st.length){
+    const i = st.pop(), x = i % bw, y = (i/bw)|0;
+    if (x>0) push(x-1,y); if (x<bw-1) push(x+1,y); if (y>0) push(x,y-1); if (y<bh-1) push(x,y+1);
+  }
+  const res = new Uint8Array(bw*bh); let inside = 0;
+  for (let i=0;i<bw*bh;i++) if (!out[i]){ res[i]=1; inside++; }
+  return inside > 0.97*bw*bh ? null : {mask:res, w:bw, h:bh};
+}
+
+// ---- THE ONE FIXED PAGE: every comic comes out exactly PAGE_W x PAGE_H ----
+const PAGE_W = 1080, PAGE_H = 2560;
+// Panels keep their order and their shape (never cropped or stretched). Each row is 1, 2 or 3 panels
+// stretched to the same height so the row fills the page width. The solver tries every way of cutting the
+// panel list into rows and keeps the one whose total height is closest to the page height (2 per row preferred).
+// Any small leftover is absorbed by the spacing between rows (or, if too tall, the whole page is shrunk a touch).
+function planFixed(asp){
+  const W = PAGE_W, H = PAGE_H, g = Math.round(W*0.011), Wi = W - 2*g, n = asp.length;
+  const best = []; for (let i=0;i<=n;i++) best.push(new Map());
+  best[0].set(g, {pen:0});
+  for (let i=0;i<n;i++){
+    for (const [T, st] of best[i]){
+      let sum = 0;
+      for (let k=1; k<=3 && i+k<=n; k++){
+        sum += asp[i+k-1];
+        const h = Math.max(1, Math.round((Wi - g*(k-1))/sum)), T2 = T + h + g;
+        if (T2 > H*3) continue;
+        const pen = st.pen + (k===3 ? 80 : k===1 ? 25 : 0), cur = best[i+k].get(T2);
+        if (!cur || pen < cur.pen) best[i+k].set(T2, {pen, prevT:T, k});
+      }
+    }
+  }
+  if (!best[n].size) throw new Error('Too many panels to fit one page');
+  let bestT = null, bestCost = Infinity;
+  for (const [T, st] of best[n]){ const c = st.pen + Math.abs(T-H); if (c < bestCost){ bestCost = c; bestT = T; } }
+  const groups = []; let T = bestT, i = n;
+  while (i > 0){ const st = best[i].get(T); groups.unshift(st.k); T = st.prevT; i -= st.k; }
+  // heights and positions in an unscaled page, then adjust to exactly H
+  const rows = []; let idx = 0, total = g;
+  for (const k of groups){
+    let sum = 0; for (let j=0;j<k;j++) sum += asp[idx+j];
+    const h = Math.max(1, Math.round((Wi - g*(k-1))/sum)), cells = []; let x = g, used = 0;
+    for (let j=0;j<k;j++){
+      const w = j===k-1 ? Wi - used - g*(k-1) : Math.round((Wi - g*(k-1))*asp[idx+j]/sum);
+      cells.push({i:idx+j, x, w}); x += w + g; used += w;
+    }
+    rows.push({h, cells}); idx += k; total += h + g;
+  }
+  const R = rows.length, slack = H - total;
+  let gap = g, top = g, s = 1;
+  if (slack >= 0){ const eg = R>1 ? Math.min(slack/(R-1), 2*g) : 0; gap = g + eg; top = g + (slack - eg*(R-1))/2; }
+  else s = H/total;
+  const x0 = (W - W*s)/2; let y = slack >= 0 ? top : g*s;
+  const out = [];
+  for (const r of rows){
+    const yy = Math.round(y), hh = Math.round(y + r.h*s) - yy;
+    out.push({y:yy, h:hh, cells: r.cells.map(c => { const l = Math.round(x0 + c.x*s), rr = Math.round(x0 + (c.x+c.w)*s); return {i:c.i, x:l, w:rr-l}; })});
+    y += slack >= 0 ? r.h + gap : (r.h + g)*s;
+  }
+  return {W, H, rows: out, scale: s};
+}
+// </pure>
+
+function renderPlan(crops, plan){
+  const c = document.createElement('canvas'); c.width = plan.W; c.height = plan.H;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#fff'; ctx.fillRect(0,0,c.width,c.height);
+  ctx.imageSmoothingQuality = 'high';
+  for (const r of plan.rows) for (const cell of r.cells) ctx.drawImage(crops[cell.i], cell.x, r.y, cell.w, r.h);
+  return c;
+}
+
+async function processImage(file){
+  const img = await loadImage(file);
+  const nw = img.naturalWidth, nh = img.naturalHeight;
+  const full = document.createElement('canvas'); full.width = nw; full.height = nh;
+  full.getContext('2d').drawImage(img,0,0);
+
+  const scale = Math.min(1, 1200/Math.max(nw,nh));
+  const dw = Math.max(1, Math.round(nw*scale)), dh = Math.max(1, Math.round(nh*scale));
+  const small = document.createElement('canvas'); small.width = dw; small.height = dh;
+  const sctx = small.getContext('2d', {willReadFrequently:true});
+  sctx.drawImage(img,0,0,dw,dh);
+  const gray = toGray(sctx.getImageData(0,0,dw,dh).data, dw*dh);
+
+  const found = pickPanels(gray, dw, dh), boxes = found.boxes;
+  if (boxes.length < 2) throw new Error('Could only find ' + boxes.length + ' panel(s). The panels need a plain background gutter between them.');
+
+  const k = nw/dw, pad = Math.max(1, Math.round(k));
+  const crops = boxes.map(b => {
+    const x0 = Math.max(0, Math.round(b.x*k)-pad), y0 = Math.max(0, Math.round(b.y*k)-pad);
+    const x1 = Math.min(nw, Math.round((b.x+b.w)*k)+pad), y1 = Math.min(nh, Math.round((b.y+b.h)*k)+pad);
+    const c = document.createElement('canvas'); c.width = x1-x0; c.height = y1-y0;
+    const cx = c.getContext('2d');
+    cx.drawImage(full, x0,y0,c.width,c.height, 0,0,c.width,c.height);
+    const sm = found.labels ? shapeMask(found.labels, dw, b) : null;
+    if (sm){   // slanted panel: make everything outside its own shape transparent (shows as page white)
+      const mc = document.createElement('canvas'); mc.width = sm.w; mc.height = sm.h;
+      const mctx = mc.getContext('2d'), md = mctx.createImageData(sm.w, sm.h);
+      for (let i=0;i<sm.w*sm.h;i++) md.data[4*i+3] = sm.mask[i] ? 255 : 0;
+      mctx.putImageData(md,0,0);
+      const lx = Math.round(b.x*k), ty = Math.round(b.y*k);
+      cx.globalCompositeOperation = 'destination-in';
+      cx.drawImage(mc, lx-x0, ty-y0, Math.round((b.x+b.w)*k)-lx, Math.round((b.y+b.h)*k)-ty);
+      cx.globalCompositeOperation = 'source-over';
+    }
+    return c;
+  });
+  const plan = planFixed(crops.map(c => c.width/c.height));
+  const blob = await canvasToBlob(renderPlan(crops, plan), 'image/jpeg', 0.92);
+  return {blob, panels: crops.length, rows: plan.rows.length};
+}
+
+let downloadsCap = null;
+(async () => {
+  try {
+    if (window.claude && window.claude.use) downloadsCap = await window.claude.use('downloads');
+  } catch(e) { downloadsCap = null; }
+})();
+
+async function saveFile(filename, blob){
+  if (downloadsCap){
+    try { await downloadsCap.save({filename, data: blob}); return; }
+    catch(e) { /* fall through to plain anchor as a last resort */ }
+  }
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = filename;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
+function createCard(name){
+  const div = document.createElement('div'); div.className='card';
+  div.innerHTML = `<div class="card-name">${escapeHtml(name)}</div><div class="card-status">Processing…</div>`;
+  return div;
+}
+function cardDone(card, url, outName, blob, info){
+  const st = card.querySelector('.card-status');
+  st.textContent = info.panels + ' panels found, arranged in ' + info.rows + ' rows';
+  const img = document.createElement('img'); img.src = url; img.className = 'thumb';
+  const btn = document.createElement('button'); btn.className = 'btn'; btn.textContent = 'Download';
+  btn.addEventListener('click', () => saveFile(outName, blob));
+  card.appendChild(img); card.appendChild(btn);
+}
+function cardError(card, msg){
+  const st = card.querySelector('.card-status');
+  st.textContent = 'Error: ' + msg; st.classList.add('err');
+}
+
+processBtn.addEventListener('click', async () => {
+  const files = Array.from(fileInput.files || []).filter(f => (f.type || '').startsWith('image/') || /\.(jpe?g|png|webp|gif|bmp|avif|heic)$/i.test(f.name));
+  if (!files.length){
+    resultsEl.innerHTML = '<div class="card"><div class="card-status err">Choose at least one image first.</div></div>';
+    return;
+  }
+  resultsEl.innerHTML = '';
+  processedFiles = [];
+  zipBtn.style.display = 'none';
+  processBtn.disabled = true;
+
+  for (const file of files){
+    const card = createCard(file.name);
+    resultsEl.appendChild(card);
+    try{
+      const info = await processImage(file);
+      const url = URL.createObjectURL(info.blob);
+      const outName = nameFor(file.name);
+      cardDone(card, url, outName, info.blob, info);
+      processedFiles.push({name: outName, blob: info.blob});
+    } catch(err){
+      cardError(card, err.message || String(err));
+    }
+  }
+  processBtn.disabled = false;
+  if (processedFiles.length > 1) zipBtn.style.display = 'inline-block';
+});
+
+zipBtn.addEventListener('click', async () => {
+  zipBtn.disabled = true;
+  const zip = new JSZip();
+  processedFiles.forEach(p => zip.file(p.name, p.blob));
+  const content = await zip.generateAsync({type:'blob'});
+  await saveFile('comics_vertical.zip', content);
+  zipBtn.disabled = false;
+});
+
+// Opened via "Share -> ComicVert" from the Gallery: pick up the shared pictures and convert them.
+(async () => {
+  const q = new URLSearchParams(location.search);
+  if (!q.has('shared') || !('caches' in window)) return;
+  try {
+    const cache = await caches.open('shared-files'), got = [];
+    for (let i = 0; ; i++) {
+      const r = await cache.match(new URL('shared/' + i, location.href).href);
+      if (!r) break;
+      const blob = await r.blob();
+      got.push(new File([blob], decodeURIComponent(r.headers.get('X-Name') || ('image' + (i+1) + '.jpg')), {type: blob.type || 'image/jpeg'}));
+    }
+    await caches.delete('shared-files');
+    history.replaceState(null, '', location.pathname);
+    if (got.length) {
+      const dt = new DataTransfer(); got.forEach(f => dt.items.add(f));
+      fileInput.files = dt.files; updateDzText();
+      processBtn.click();
+    }
+  } catch (e) {}
+})();
+</script>
+
+<script>if('serviceWorker' in navigator)window.addEventListener('load',()=>navigator.serviceWorker.register('sw.js').catch(()=>{}));</script>
+</body>
+</html>
