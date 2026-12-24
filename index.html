@@ -79,7 +79,7 @@ footer{color:var(--muted);font-size:0.78rem;margin-top:24px;text-align:center;}
 
   <div class="dropzone" id="dropzone">
     <p id="dzText">Tap to choose images, or drop them here</p>
-    <input type="file" id="fileInput" accept="image/*" multiple>
+    <input type="file" id="fileInput" accept="image/*,text/plain" multiple>
   </div>
 
   <div class="topbtns">
@@ -389,7 +389,7 @@ function cardError(card, msg){
 }
 
 processBtn.addEventListener('click', async () => {
-  const files = Array.from(fileInput.files || []);
+  const files = Array.from(fileInput.files || []).filter(f => (f.type || '').startsWith('image/') || !f.type);
   if (!files.length){
     resultsEl.innerHTML = '<div class="card"><div class="card-status err">Choose at least one image first.</div></div>';
     return;
@@ -424,6 +424,28 @@ zipBtn.addEventListener('click', async () => {
   await saveFile('comics_vertical.zip', content);
   zipBtn.disabled = false;
 });
+
+// Opened via "Share -> ComicVert" from the Gallery: pick up the shared pictures and convert them.
+(async () => {
+  const q = new URLSearchParams(location.search);
+  if (!q.has('shared') || !('caches' in window)) return;
+  try {
+    const cache = await caches.open('shared-files'), got = [];
+    for (let i = 0; ; i++) {
+      const r = await cache.match(new URL('shared/' + i, location.href).href);
+      if (!r) break;
+      const blob = await r.blob();
+      got.push(new File([blob], decodeURIComponent(r.headers.get('X-Name') || ('image' + (i+1) + '.jpg')), {type: blob.type || 'image/jpeg'}));
+    }
+    await caches.delete('shared-files');
+    history.replaceState(null, '', location.pathname);
+    if (got.length) {
+      const dt = new DataTransfer(); got.forEach(f => dt.items.add(f));
+      fileInput.files = dt.files; updateDzText();
+      processBtn.click();
+    }
+  } catch (e) {}
+})();
 </script>
 
 <script>if('serviceWorker' in navigator)window.addEventListener('load',()=>navigator.serviceWorker.register('sw.js').catch(()=>{}));</script>
